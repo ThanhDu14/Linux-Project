@@ -127,7 +127,7 @@ Quyền: chỉ Duy (profile `backup_source`) và Dự được sudo `restore.sh`
 ss -tlnp | grep 5432                                                   # 127.0.0.1:5432, [::1]:5432
 sudo -u postgres psql -d appdb -c "SELECT id, title, done FROM todos ORDER BY id"
 sudo touch -d '10 days ago' /data/backup/lab-backup-20000101-020000.tar.gz
-sudo /opt/lab-toolkit/scripts/backup.sh && ls -l /data/backup/          # bản mới có, bản cũ bị xoá
+sudo /opt/lab-toolkit/scripts/backup.sh && sudo ls -l /data/backup/         # bản mới có, bản cũ bị xoá
 ssh lp-backup 'sudo ls -l /backup/incoming'
 sudo -u postgres psql -d appdb -c "DELETE FROM todos"                  # phá dữ liệu
 sudo /opt/lab-toolkit/scripts/restore.sh                                # → TOÀN VẸN OK

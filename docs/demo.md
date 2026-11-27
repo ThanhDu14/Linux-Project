@@ -131,7 +131,7 @@ systemctl list-timers lab-backup.timer                                  # lịch
 # Retention: tạo 1 bản giả "cũ 10 ngày" để thấy bị xoá
 sudo touch -d '10 days ago' /data/backup/lab-backup-20000101-020000.tar.gz
 sudo /opt/lab-toolkit/scripts/backup.sh                # dump → nén + sha256 → rsync sang VM2 → retention
-ls -l /data/backup/                                    # bản mới có timestamp; bản 20000101 đã bị xoá
+sudo ls -l /data/backup/                                   # bản mới có timestamp; bản 20000101 đã bị xoá
 ```
 
 ```bash
