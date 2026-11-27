@@ -169,7 +169,7 @@ Khắc phục ≥ 3 mục (FIRE-4512 tường lửa, SSH-7408 SSH, KRNL-6000 ker
 
 ```bash
 curl -sk -H 'Host: status.linux.thanhdu.click' https://10.0.2.10/ | head   # từ VM2
-curl -sI -H 'Host: app.linux.thanhdu.click' http://10.0.2.10/             # 301
+curl -sI -H 'Host: app.linux.thanhdu.click' http://127.0.0.1/             # trên VM1: 301 (từ VM2 cổng 80 bị SG chặn)
 sudo ufw status verbose
 sudo sshd -T | grep -E 'permitrootlogin|passwordauthentication|allowusers'
 sudo fail2ban-client status sshd

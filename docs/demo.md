@@ -64,7 +64,8 @@ systemctl list-timers 'lab-*'
 # T3 (VM2) — gọi thẳng Nginx trên VM1 với header Host, không qua NLB
 curl -sk -H 'Host: app.linux.thanhdu.click'    https://10.0.2.10/health      # {"db":"up","status":"ok"}
 curl -sk -H 'Host: status.linux.thanhdu.click' https://10.0.2.10/ | head -5   # trang trạng thái
-curl -sI -H 'Host: app.linux.thanhdu.click'    http://10.0.2.10/  | head -3   # 301 → https://
+# T2 (VM1) — 80 → 443. Không test từ VM2: SG của VM1 chỉ nhận cổng 80 từ NLB (từ VM2 chỉ mở 443) → curl treo
+curl -sI -H 'Host: app.linux.thanhdu.click' http://127.0.0.1/ | head -3      # 301 → https://
 # T4 (local) — qua NLB, chứng chỉ Let's Encrypt thật
 curl -sI https://app.linux.thanhdu.click | head -1
 ```
