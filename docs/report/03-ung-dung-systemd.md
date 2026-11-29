@@ -1,6 +1,6 @@
 # 3. Ứng dụng & systemd
 
-*Phụ trách: Đăng (TV3). Mã nguồn: `app/` (API `app/todo/`, giao diện `app/static/`, test `app/tests/`); unit: `config/systemd/app.service`; triển khai: role Ansible `app`.*
+*Phụ trách: Mai Thúc Hải Đăng (TV3). File cấu hình thật: `config/systemd/app.service`; mã nguồn: `app/todo/` (API), `app/static/` (giao diện), `app/tests/` (test); triển khai: role Ansible `app`.*
 
 ## 3.1 Ứng dụng
 
@@ -67,7 +67,7 @@ WantedBy=multi-user.target
 
 | Thiết lập | Lý do |
 |---|---|
-| `User=todo` | User hệ thống riêng: không có shell (`/usr/sbin/nologin`), không có home, **không sở hữu code**. Code trong `/opt/todo-app` thuộc `root`, nên app bị chiếm cũng không sửa được chính nó |
+| `User=todo` | User hệ thống riêng: không có shell (`/usr/sbin/nologin`), không có home, **không sở hữu code**. Role `app` cài code vào `/opt/todo-app` với chủ `root`, nên app bị chiếm cũng không sửa được chính nó |
 | `After=` / `Wants=postgresql.service` | Khởi động sau PostgreSQL. Nếu PostgreSQL chưa sẵn sàng thì app vẫn chạy và `/health` trả 503, không làm hỏng cả chuỗi khởi động |
 | `--bind 127.0.0.1:5000` | Chỉ Nginx trên cùng máy gọi được. Cổng 5000 không có trong SG, NACL hay UFW |
 | `--workers 2` | Hai tiến trình xử lý song song. Một worker chết thì tiến trình chính (master) của gunicorn tự sinh lại worker mới |
@@ -99,7 +99,7 @@ Mã nguồn không chứa bí mật nào. Role `app` sinh ra hai file:
 
 > 📷 *Hình 3.2 — `ls -l /etc/todo-app/`: `-rw-r----- root todo app.env`, `secret.env`; thử `cat` bằng user không thuộc nhóm `todo` → `Permission denied`.*
 
-## 3.4 Kiểm chứng
+## 3.4 Trình diễn
 
 **Đầu–cuối** (curl → NLB → Nginx → Flask → PostgreSQL):
 ```bash
@@ -125,3 +125,16 @@ Trong journal thấy lần lượt: `Main process exited, code=killed, status=9/
 **Chỉ nghe localhost:** `ss -tlnp | grep 5000` chỉ cho thấy `127.0.0.1:5000`.
 
 > 📷 *Hình 3.5 — Output `ss -tlnp` cho cổng 5000 và 5432.*
+
+## 3.5 Bằng chứng kiểm thử
+
+| Kịch bản | Kết quả |
+|---|---|
+| `python3 -m pytest` (37 ca) trong container Ubuntu 22.04, PostgreSQL 14, schema từ `init.sql` | Đạt cả 37 ca: health, đăng ký/đăng nhập, CRUD, cách ly dữ liệu giữa hai user, CSRF, dữ liệu sai |
+| Đăng nhập + thêm todo qua `https://app.linux.thanhdu.click` sau khi chạy `site.yml` | Đạt: request đi qua NLB → Nginx → Flask → PostgreSQL |
+| `systemctl kill -s KILL app.service` → systemd khởi động lại | Chưa chạy trên AWS |
+| Quyền `/etc/todo-app/*.env`; user ngoài nhóm `todo` đọc file | Chưa chụp trên AWS |
+
+**Trạng thái bằng chứng:**
+- Hai dòng đầu là kết quả lần triển khai ngày 2026-11-25 (`architecture.md` mục 11, v2.0).
+- Hai dòng cuối và các ảnh 3.1–3.5 sẽ được bổ sung từ lần chạy trên VM của nhóm trước buổi demo.

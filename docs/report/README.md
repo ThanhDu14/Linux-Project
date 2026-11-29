@@ -1,6 +1,6 @@
 # Báo cáo kỹ thuật — ghép & xuất PDF
 
-> Người ghép: Đăng (TV3). Đề mục 7: **6–12 trang không kể phụ lục**, PDF; mọi khẳng định về bảo mật, sao lưu, tự động hóa phải có **ảnh chụp có chú thích** hoặc file cấu hình thật trong bài nộp.
+> Người ghép: **Mai Thúc Hải Đăng** (TV3). Đề mục 7: **6–12 trang không kể phụ lục**, PDF; mọi khẳng định về bảo mật, sao lưu, tự động hóa phải có **ảnh chụp có chú thích** hoặc file cấu hình thật trong bài nộp.
 
 ## 1. Thứ tự & người viết
 
@@ -37,6 +37,7 @@ Quy ước chung:
 
 - **`04-csdl-sao-luu.md` mục 4.4** vẫn ghi `DELETE FROM notes`. Bảng `notes` đã được thay bằng `users` + `todos` (`init.sql` hiện tại), nên cần chạy lại kịch bản với `todos` rồi sửa bảng kết quả. **Duy**
 - **`docs/team.md` mục 2.3** ghi EnvironmentFile "quyền 600, chủ là user app". Thực tế hệ thống dùng `root:todo 0640`, chặt hơn vì app đọc được nhưng không sửa được (xem 3.3). Lời văn báo cáo đã theo thực tế.
+- **`config/toolkit/lab-toolkit.conf`** đặt `APP_OWNER=todo:todo`, nên `deploy.sh` đổi chủ code `/opt/todo-app` thành `todo`. Điều này ngược với role `app` và với câu "code thuộc root" ở mục 3.2. Đề xuất đổi thành `APP_OWNER=root:todo`. **Hưng**
 - **Bảng phân công** (`README.md` mục 3): cả nhóm kiểm tra lại họ tên và điền MSSV. Tên file nộp là `MSSV1_MSSV2_….tar.gz`.
 
 ## 4. Xuất PDF

@@ -1,6 +1,9 @@
 # Đồ án thực hành Linux — Hệ thống web hợp nhất trên AWS
 
-Môn **Hệ điều hành Linux & Ứng dụng** — ĐH KHTN, ĐHQG-HCM. Đề: [`docs/Do_An_Thuc_Hanh_Linux.pdf`](docs/Do_An_Thuc_Hanh_Linux.pdf).
+> Môn **Hệ điều hành Linux & Ứng dụng** — ĐH KHTN, ĐHQG-HCM. Đề: [`docs/Do_An_Thuc_Hanh_Linux.pdf`](docs/Do_An_Thuc_Hanh_Linux.pdf).
+> Chủ sở hữu tài liệu: Mai Thúc Hải Đăng (TV3). Quyết định kiến trúc và bảng luật chi tiết nằm ở [`docs/architecture.md`](docs/architecture.md), README không lặp lại mà chỉ trỏ tới.
+
+---
 
 ## 1. Hướng đồ án đã chọn
 
