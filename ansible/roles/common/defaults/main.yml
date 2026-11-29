@@ -29,6 +29,9 @@ common_sudo_profiles:
       - /usr/bin/systemctl stop app.service
       - /usr/bin/systemctl restart app.service
       - /usr/bin/systemctl daemon-reload
+      # Demo "app sập → systemd tự khởi động lại": SIGKILL là thoát bất thường nên Restart=on-failure
+      # chạy lại (stop thì không). Dùng -s KILL, không dùng --signal=…: dấu = trong sudoers phải escape.
+      - /usr/bin/systemctl kill -s KILL app.service
   # Duy (TV4) @ VM1 — PostgreSQL
   postgres_service:
     commands:
