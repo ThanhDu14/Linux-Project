@@ -52,7 +52,9 @@ members:
   - name: duy
     comment: "Duy — TV4 CSDL & sao lưu"
     ssh_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHOEraIZWFRMKPINMexKYENHlR3bHsxAV9sDWUomjAvI Duy@linux-project"
-    # wireguard: { ip: 10.8.0.5, public_key: "<...>" }
+    wireguard:
+      ip: 10.8.0.5
+      public_key: "tGHMJT/KojdC005lRut5LluuTyD8C89/dAN9xRwMYQw="
     access:
       bastion: login
       web: [postgres_service, postgres_psql, backup_source]

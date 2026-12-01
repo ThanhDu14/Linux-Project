@@ -1,0 +1,88 @@
+\section{Tự động hóa}
+\label{sec:tudonghoa}
+Bộ công cụ Bash nằm trong \cmd{scripts/}, được role \cmd{toolkit} cài vào \cmd{/opt/lab-toolkit/scripts/}
+(\cmd{root:root 0755}) kèm lệnh tắt \cmd{/usr/local/bin/toolkit}. Tham số mặc định đọc từ
+\cmd{/etc/lab-toolkit.conf} và \cmd{/etc/lab-backup.conf} (chỉ root ghi được, vì các file này được \cmd{source}).
+
+\subsection{Khung xử lý lỗi chung}
+Mọi script mở đầu bằng \cmd{set -Eeuo pipefail} và nạp thư viện \cmd{lib/common.sh} (hoặc \cmd{lib/backup-common.sh}):
+\begin{minted}{bash}
+trap 'on_err "$LINENO" "$BASH_COMMAND"' ERR   # log dòng + lệnh lỗi + exit code, gửi cảnh báo, thoát đúng mã
+trap on_exit EXIT                              # luôn dọn thư mục tạm, kể cả khi lỗi
+\end{minted}
+\begin{itemize}[nosep]
+  \item \cmd{-e}: lệnh lỗi thì dừng, không chạy tiếp với trạng thái hỏng. \cmd{-u}: biến chưa đặt là lỗi
+        (tránh \cmd{rm -rf "\$DIR/"*} với \cmd{DIR} rỗng). \cmd{pipefail}: \cmd{pg\_dump | gzip} lỗi ở \cmd{pg\_dump} cũng tính là lỗi.
+        \cmd{-E}: \cmd{trap ERR} có hiệu lực cả trong hàm.
+  \item \textbf{Nơi \cmd{set -e} đã cứu nhóm}: \cmd{deploy.sh} --- \cmd{nginx -t} báo lỗi thì script dừng ngay và rollback,
+        không bao giờ reload cấu hình hỏng; \cmd{backup.sh} --- DB tắt làm \cmd{pg\_dump} lỗi, script dừng thay vì tạo bản rỗng
+        để rồi retention xoá mất bản tốt.
+  \item Hàm dùng chung: \cmd{log} (stderr $\rightarrow$ journald + \cmd{/var/log/lab-toolkit.log}), \cmd{alert} (email qua msmtp),
+        \cmd{die}, \cmd{require\_root}, \cmd{require\_cmd}, \cmd{require\_uint}. Mỗi script dùng \cmd{getopts} và có \cmd{-h/--help}.
+\end{itemize}
+
+\subsection{Từng script}
+\begin{table}[H]
+  \centering\footnotesize
+  \begin{tabularx}{\textwidth}{>{\raggedright}p{2.4cm}>{\raggedright}p{4.2cm}>{\raggedright}p{3.3cm}X}
+    \toprule
+    \textbf{Script} & \textbf{Mục đích} & \textbf{Tham số} & \textbf{Xử lý lỗi / cảnh báo} \\
+    \midrule
+    \cmd{toolkit.sh} & Menu CLI, điều phối tới từng công cụ & \cmd{-c LỆNH [ARGS]} (không tương tác) & Nhập sai báo \emph{Invalid menu choice} rồi hiện lại menu; Ctrl-D thoát gọn; tự gọi \cmd{sudo} đúng đường dẫn trong sudoers \\
+    \cmd{deploy.sh} & Đưa cấu hình Nginx/app vào đúng chỗ, đặt quyền, reload an toàn & \cmd{-s DIR -t nginx|app|all -d DOMAIN -r} & Snapshot $\rightarrow$ rsync $\rightarrow$ \cmd{nginx -t} $\rightarrow$ reload $\rightarrow$ curl \cmd{/health}; lỗi ở bước nào cũng rollback về snapshot + gửi mail; \cmd{-r} quay về \cmd{last\_good} \\
+    \cmd{backup.sh} & Dump DB + web, nén, timestamp, rsync VM2, retention & \cmd{-d DIR -r DAYS -R USER@HOST -n} & Kiểm tra dung lượng trước; retention sau rsync; lỗi $\rightarrow$ unit \cmd{failed} + mail \\
+    \cmd{restore.sh} & Khôi phục DB/web từ bản do \cmd{backup.sh} tạo & \cmd{-f FILE -c all|db|web -l -y} & Kiểm sha256 trước; dump \cmd{pre-restore}; so manifest; app luôn được bật lại \\
+    \cmd{backup-offsite.sh} & VM2: kiểm sha256, retention, đẩy S3 & \cmd{-d DIR -r DAYS -b BUCKET -n} & Bản hỏng $\rightarrow$ cảnh báo, không đẩy \\
+    \cmd{healthcheck.sh} & CPU, RAM, disk, dịch vụ, cổng, backup, HTTP & \cmd{-m local|remote|both -c CPU -M RAM -d DISK -N -q} & Gom mọi lỗi thành \emph{một} email, exit 1; cooldown 300 giây \\
+    \cmd{logrotate.sh} & Xoay + nén một log, giữ N thế hệ & \cmd{-f FILE -k KEEP -s MIN\_KB -F} & copytruncate (giữ inode); từ chối symlink \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Các script của bộ công cụ}
+\end{table}
+
+\shot{toolkit-menu.png}{0.8}{Menu \cmd{toolkit}: nhập \cmd{9} bị báo sai, chọn \cmd{5} chạy health-check}{fig:menu}
+
+\subsubsection{Deploy có rollback}
+Demo: thêm một dòng sai cú pháp vào bản staging của \cmd{role2-hardening.conf} rồi chạy
+\cmd{deploy.sh -t nginx}. \cmd{nginx -t} từ chối, \cmd{trap ERR} gọi \cmd{rollback\_on\_failure} chép snapshot về, kiểm tra
+và reload lại; site cũ vẫn trả HTTP 200. Bí mật app ở \cmd{/etc/todo-app}, nằm ngoài staging nên deploy không ghi đè.
+
+\shot{deploy-rollback.png}{0.9}{Deploy cấu hình lỗi: \cmd{nginx -t} thất bại, rollback, \cmd{/health} vẫn 200}{fig:deploy}
+
+\subsubsection{Health-check và cảnh báo}
+\cmd{lab-healthcheck.timer} chạy 2 phút sau boot, sau đó mỗi 5 phút.
+
+\begin{table}[H]
+  \centering\small
+  \begin{tabularx}{\textwidth}{>{\raggedright}p{1.8cm}>{\raggedright}p{6.4cm}X}
+    \toprule
+    \textbf{Mục} & \textbf{Cách đo} & \textbf{Ngưỡng / đối tượng} \\
+    \midrule
+    CPU & \cmd{/proc/stat} hai lần cách 1 giây & \cmd{HC\_CPU\_MAX=85} \\
+    RAM & \cmd{(MemTotal - MemAvailable) / MemTotal} & \cmd{HC\_RAM\_MAX=85} \\
+    Disk & \cmd{df -P} từng mount & \cmd{HC\_DISK\_MAX=80} \\
+    Dịch vụ & \cmd{systemctl is-active} & VM1: \cmd{nginx postgresql app}; VM2: \cmd{fail2ban auditd} \\
+    Cổng & \cmd{ss -ltn} & VM1: 80, 443, 5000, 5432 \\
+    HTTP & \cmd{curl /health}, phải 2xx và chứa \cmd{ok} & VM1: \cmd{127.0.0.1:5000}; VM2: \textbf{kiểm tra chéo} \cmd{https://10.0.2.10/health} \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Các mục health-check}
+\end{table}
+Kiểm tra chéo từ VM2 để vẫn có cảnh báo khi VM1 treo hẳn (script trên VM1 không chạy được). Email gửi qua
+\textbf{msmtp} tới \cmd{smtp.gmail.com:587} (STARTTLS) đi qua NAT Gateway; \cmd{/etc/msmtprc} là \cmd{root 0600},
+mật khẩu ứng dụng lấy từ Ansible Vault. Demo: \cmd{systemctl stop app} rồi \cmd{healthcheck.sh -N}.
+
+\shot{healthcheck-alert.png}{0.9}{Dừng \cmd{app}: health-check báo \cmd{FAIL}, exit 1}{fig:hc}
+
+\subsection{Kết quả shellcheck}
+\begin{minted}{text}
+$ shellcheck --version | sed -n 2p
+version: 0.11.0
+$ shellcheck -x -P scripts scripts/*.sh scripts/lib/*.sh; echo "exit=$?"
+exit=0
+\end{minted}
+Toàn bộ 9 file (7 script + 2 thư viện) qua shellcheck \textbf{không còn lỗi hay cảnh báo}. Chỉ có một chỗ tắt kiểm tra có lý do:
+\cmd{lib/backup-common.sh} tắt SC2034 (biến ``gán mà không dùng'') vì các biến cấu hình trong thư viện được
+script nạp nó sử dụng, shellcheck không thấy khi phân tích riêng file thư viện. Lệnh này cũng chạy được từ menu (\cmd{toolkit -c shellcheck}).
+
+\shot{shellcheck.png}{0.8}{\cmd{toolkit -c shellcheck} trên VM1: kết quả sạch}{fig:shellcheck}
