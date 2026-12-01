@@ -1,0 +1,30 @@
+\section{Danh sách file nộp}
+\label{sec:filenop}
+\begin{table}[H]
+  \centering\small
+  \begin{tabularx}{\textwidth}{>{\raggedright}p{6.2cm}X}
+    \toprule
+    \textbf{Đường dẫn (gốc repo)} & \textbf{Nội dung} \\
+    \midrule
+    \cmd{README.md} & Hướng đồ án, sơ đồ, phân công, cách tái tạo \\
+    \cmd{scripts/*.sh}, \cmd{scripts/lib/*.sh} & 7 script + 2 thư viện Bash \\
+    \cmd{config/nginx/} & Vhost app, vhost status, default server, gia cố \\
+    \cmd{config/ufw/rules.yml} & Luật UFW từng máy \\
+    \cmd{config/ssh/} & \cmd{sshd\_config.d}, banner \\
+    \cmd{config/fail2ban/}, \cmd{config/audit/} & Jail fail2ban, luật auditd \\
+    \cmd{config/sysctl/}, \cmd{config/modprobe/} & Gia cố kernel \\
+    \cmd{config/postgresql/} & \cmd{10-lab.conf}, \cmd{pg\_hba.conf}, \cmd{init.sql} \\
+    \cmd{config/systemd/} & \cmd{app.service}, các unit/timer backup, offsite, health-check \\
+    \cmd{config/backup/}, \cmd{config/toolkit/}, \cmd{config/msmtp/} & Cấu hình script (mẫu, không chứa bí mật) \\
+    \cmd{app/} & Mã nguồn ứng dụng Flask + test \\
+    \cmd{terraform/}, \cmd{ansible/} & Hạ tầng và triển khai \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Cấu trúc file nộp}
+\end{table}
+
+\section{Một số file cấu hình chính}
+\confile{nginx}{config/nginx/app.conf.j2}{/etc/nginx/sites-available/app.*.conf}{lst:nginxapp}
+\confile{ini}{config/systemd/app.service}{/etc/systemd/system/app.service}{lst:appservice}
+\confile{text}{config/postgresql/pg_hba.conf}{/etc/postgresql/14/main/pg\_hba.conf}{lst:pghba}
+\confile{text}{config/ssh/sshd-hardening.conf}{/etc/ssh/sshd\_config.d/}{lst:sshd}

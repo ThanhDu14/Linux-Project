@@ -1,0 +1,85 @@
+\section{Sao lưu \& khôi phục}
+\label{sec:saoluu}
+
+\subsection{Chiến lược}
+\begin{table}[H]
+  \centering\small
+  \begin{tabularx}{\textwidth}{>{\raggedright}p{3.2cm}X}
+    \toprule
+    Sao lưu cái gì & DB \cmd{appdb} (\cmd{pg\_dump -Fc}) + nội dung web \cmd{/var/www} (giao diện app, trang status) \\
+    Định dạng & \cmd{lab-backup-YYYYmmdd-HHMMSS.tar.gz} + \cmd{.sha256}; bên trong có \cmd{appdb.dump}, \cmd{manifest.txt}, \cmd{www/} \\
+    Lịch & \cmd{lab-backup.timer} (VM1) \textbf{02:00} hằng ngày; \cmd{lab-offsite.timer} (VM2) \textbf{02:30} hằng ngày; cả hai \cmd{Persistent=true} \\
+    Nơi lưu (3-2-1) & VM1 \cmd{/data/backup} $\rightarrow$ VM2 \cmd{/backup/incoming} $\rightarrow$ S3 (mã hoá, versioning) \\
+    Lưu giữ & VM1 7 ngày, VM2 7 ngày (trong script); S3 30 ngày (lifecycle Terraform) \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Chính sách sao lưu}
+\end{table}
+
+Dùng \textbf{systemd timer} thay cron: \cmd{Persistent=true} chạy bù nếu máy tắt đúng giờ, log nằm trong journald
+(\cmd{journalctl -u lab-backup}). Service có \cmd{Requires=postgresql.service}, \cmd{Nice=10} và
+\cmd{IOSchedulingPriority=7} để không làm chậm web.
+
+\confile{ini}{config/systemd/lab-backup.timer}{/etc/systemd/system/lab-backup.timer}{lst:timer}
+\shot{list-timers.png}{0.9}{\cmd{systemctl list-timers 'lab-*'} trên VM1 và VM2}{fig:timers}
+
+\subsection{Luồng sao lưu}
+\subsubsection{\cmd{backup.sh} (VM1)}
+
+\begin{enumerate}[nosep]
+  \item \textbf{Kiểm tra dung lượng trước khi ghi}: cần \cmd{(DB + web) $\times$ 2 + MIN\_FREE\_MB}; thiếu thì dừng, exit 1, gửi cảnh báo.
+  \item \cmd{pg\_dump -Fc}: chạy trong một snapshot giao dịch nên bản dump nhất quán mà không phải dừng DB.
+  \item \textbf{Manifest}: mỗi bảng ghi số dòng và md5 nội dung --- căn cứ chứng minh toàn vẹn khi khôi phục.
+  \item Nén trong thư mục tạm rồi \cmd{mv} (nguyên tử) sang tên chính thức, kèm \cmd{.sha256}; \cmd{umask 077} nên chỉ root đọc được.
+  \item \textbf{rsync sang VM2} bằng key riêng. Trên VM2 key bị khoá:
+\begin{minted}{text}
+command="/usr/bin/rrsync -wo /backup/incoming",restrict ssh-ed25519 AAAA... root@web-app-db-01
+\end{minted}
+        Key chỉ \emph{ghi} được vào đúng thư mục đó. VM1 bị chiếm (kể cả ransomware) cũng không đọc hay xoá được bản cũ trên VM2.
+  \item \textbf{Retention} \cmd{find -mmin +\$((7*1440)) -delete}, chạy \emph{sau} rsync: VM2 lỗi thì script đã dừng ở bước 5,
+        bản cũ trên VM1 được giữ.
+\end{enumerate}
+
+\subsubsection{\cmd{backup-offsite.sh} (VM2)}
+Kiểm \cmd{sha256sum -c} từng bản $\rightarrow$ retention 7 ngày $\rightarrow$
+\cmd{aws s3 sync} qua S3 Gateway Endpoint. Quyền ghi S3 lấy từ IAM instance profile, \textbf{không có access key} trên máy.
+
+\shot{backup-run.png}{0.9}{Chạy \cmd{backup.sh}: file mới trong \cmd{/data/backup}, dòng retention xoá bản ``cũ 10 ngày''}{fig:backup}
+\shot{backup-vm2-s3.png}{0.9}{\cmd{ls -l /backup/incoming} trên VM2 và \cmd{aws s3 ls} bucket backup}{fig:backupvm2}
+
+\subsection{Quy trình khôi phục}
+\begin{minted}{bash}
+sudo /opt/lab-toolkit/scripts/restore.sh -l                     # liệt kê các bản
+sudo /opt/lab-toolkit/scripts/restore.sh                        # bản mới nhất, phải gõ YES
+sudo /opt/lab-toolkit/scripts/restore.sh -f <file> -c db|web|all -y
+\end{minted}
+\begin{enumerate}[nosep]
+  \item Kiểm sha256; file hỏng thì dừng \textbf{trước khi} đụng vào dữ liệu đang chạy.
+  \item Xác nhận \cmd{YES} (hoặc \cmd{-y}), dừng \cmd{app.service}.
+  \item \textbf{Lưới an toàn}: dump DB hiện tại ra \cmd{pre-restore-<thời gian>.dump}, lỡ khôi phục nhầm vẫn quay lại được.
+  \item \cmd{dropdb --force} rồi \cmd{pg\_restore --create} (dựng lại cả quyền của \cmd{app\_user}); web khôi phục bằng \cmd{rsync -a --delete}.
+  \item Tính lại số dòng + md5 từng bảng, so với \cmd{manifest.txt}. Khớp 100\% mới in \textbf{TOÀN VẸN OK}, ngược lại exit 1.
+  \item Bật lại app trong \cmd{trap EXIT}, nên app vẫn được bật lại kể cả khi khôi phục lỗi giữa chừng.
+\end{enumerate}
+VM1 mất cả bản cục bộ: chép bản từ VM2 hoặc S3 về rồi chạy \cmd{restore.sh -f <file>}. Chỉ người có profile
+\cmd{backup\_source} (Duy) và quản trị viên được sudo \cmd{restore.sh}, vì lệnh này ghi đè dữ liệu thật.
+
+\subsection{Bằng chứng kiểm thử}
+\begin{table}[H]
+  \centering\small
+  \begin{tabularx}{\textwidth}{>{\raggedright}p{6.4cm}X}
+    \toprule
+    \textbf{Kịch bản} & \textbf{Kết quả} \\
+    \midrule
+    \cmd{DELETE FROM todos} + xoá thư mục web $\rightarrow$ \cmd{restore.sh} & Đủ số dòng, md5 khớp manifest, web trở lại \\
+    \cmd{dropdb appdb} $\rightarrow$ \cmd{restore.sh -c db} & DB dựng lại, \cmd{app\_user} đọc/ghi được ngay \\
+    Sửa 1 byte file sao lưu $\rightarrow$ \cmd{restore.sh} & \cmd{sha256 KHÔNG KHỚP}, dừng, dữ liệu không bị đụng \\
+    \cmd{MIN\_FREE\_MB} rất lớn (giả lập đĩa đầy) $\rightarrow$ \cmd{backup.sh} & \cmd{KHÔNG ĐỦ DUNG LƯỢNG}, exit 1, không tạo file \\
+    Bản ``cũ 10 ngày'' (\cmd{touch -d '10 days ago'}) & Bị retention xoá trên VM1 và VM2 \\
+    Dùng key backup để đọc/liệt kê VM2 hoặc ghi ra \cmd{../} & rrsync từ chối \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Các kịch bản đã kiểm thử}
+\end{table}
+
+\shot{restore-ok.png}{0.9}{Phá dữ liệu bằng \cmd{DELETE FROM todos}, chạy \cmd{restore.sh}: dòng \textbf{TOÀN VẸN OK} và \cmd{SELECT} sau khôi phục}{fig:restore}
