@@ -45,13 +45,13 @@ Chi tiết: [`docs/architecture.md`](docs/architecture.md); giải thích từng
 
 | # | Thành viên | MSSV | Vai | File sở hữu chính |
 |---|---|---|---|---|
-| 1 | Nguyễn Thanh Dự | | Hạ tầng AWS (Terraform + Ansible) | `terraform/`, `ansible/` |
-| 2 | Âu Bảo Trân | | Reverse proxy & bảo mật host | `config/nginx/`, `config/ssh/`, `config/ufw/`, `config/fail2ban/`, `config/audit/`, `config/sysctl/` |
-| 3 | Mai Thúc Hải Đăng | | Ứng dụng & systemd; ghép báo cáo, README | `app/`, `config/systemd/app.service`, `README.md`, `docs/report/` |
-| 4 | Nguyễn Đức Duy | | CSDL & sao lưu | `config/postgresql/`, `config/backup/`, `scripts/backup*.sh`, `scripts/restore.sh` |
-| 5 | Lê Quốc Hưng | | Bash toolkit & cảnh báo | `scripts/` (trừ backup/restore), `config/toolkit/`, `config/msmtp/` |
+| 1 | Nguyễn Thành Dự | 24120288 | Hạ tầng AWS (Terraform + Ansible) | `terraform/`, `ansible/` |
+| 2 | Âu Bảo Trân | 24120468 | Reverse proxy & bảo mật host | `config/nginx/`, `config/ssh/`, `config/ufw/`, `config/fail2ban/`, `config/audit/`, `config/sysctl/` |
+| 3 | Mai Thúc Hải Đăng | 24120276 | Ứng dụng & systemd; ghép báo cáo, README | `app/`, `config/systemd/app.service`, `README.md` |
+| 4 | Nguyễn Đức Duy | 24120294 | CSDL & sao lưu | `config/postgresql/`, `config/backup/`, `scripts/backup*.sh`, `scripts/restore.sh` |
+| 5 | Lê Quốc Hưng | 24120184 | Bash toolkit & cảnh báo | `scripts/` (trừ backup/restore), `config/toolkit/`, `config/msmtp/` |
 
-Mô tả chi tiết từng vai và kịch bản demo: [`docs/team.md`](docs/team.md).
+Kế hoạch phân vai: [`docs/team.md`](docs/team.md). Mỗi người làm gì, giải thích cấu hình và câu hỏi vấn đáp: [`docs/thanh-vien/`](docs/thanh-vien/README.md). Kịch bản demo 15 phút: [`docs/demo.md`](docs/demo.md).
 
 ## 4. Cấu trúc repo
 
@@ -63,7 +63,7 @@ ansible/     site.yml + roles/ (common, os_hardening, ssh_hardening, auditd, fir
 config/      file cấu hình THẬT của từng dịch vụ — role Ansible chỉ chép/render từ đây
 app/         ứng dụng Flask (todo/), giao diện tĩnh (static/), test (tests/)
 scripts/     bộ công cụ Bash: toolkit.sh (menu), deploy.sh, healthcheck.sh, logrotate.sh, backup.sh, restore.sh, ...
-docs/        kiến trúc, hướng dẫn từng vai, báo cáo (docs/report/)
+docs/        kiến trúc, tài liệu từng thành viên (thanh-vien/), kịch bản demo, báo cáo LaTeX (report/latex/)
 ```
 
 ## 5. Cách tái tạo hệ thống
@@ -144,8 +144,8 @@ Repo **không chứa bí mật**:
 - mật khẩu DB, mật khẩu tài khoản demo, hash sudo, khoá WireGuard, App Password mail đều nằm trong **Ansible Vault** (đã mã hoá);
 - `*.tfvars`, `*.tfstate`, `inventory/hosts.ini`, `*.pem`, `*.key` nằm trong `.gitignore`.
 
-Trên máy chủ, bí mật của app nằm ở `/etc/todo-app/*.env` với chủ `root:todo`, quyền `0640` (báo cáo mục 3.3).
+Trên máy chủ, bí mật của app nằm ở `/etc/todo-app/*.env` với chủ `root:todo`, quyền `0640` (xem [`docs/thanh-vien/03-dang-ung-dung.md`](docs/thanh-vien/03-dang-ung-dung.md) mục 4).
 
 ## 7. Báo cáo
 
-Các phần nằm trong [`docs/report/`](docs/report/). Thứ tự ghép và cách xuất PDF: [`docs/report/README.md`](docs/report/README.md).
+Báo cáo kỹ thuật (PDF): [`docs/report/latex/main.pdf`](docs/report/latex/main.pdf), mã nguồn LaTeX trong [`docs/report/latex/`](docs/report/latex/) (`main.tex` + `sections/`, ảnh minh chứng trong `images/`). Kết quả Lynis gốc trước/sau: [`docs/report/lynis/`](docs/report/lynis/).

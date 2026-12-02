@@ -12,7 +12,7 @@ Viết **ứng dụng thật** — app todo: đăng ký, đăng nhập, thêm/s�
 |---|---|---|
 | `app/todo/` (Python) | `/opt/todo-app/todo/` — `root:root`, người khác chỉ đọc | API Flask |
 | `app/static/` (`index.html`, `app.js`, `style.css`) | `/var/www/app/` | Giao diện — **Nginx** phục vụ trực tiếp |
-| `app/tests/test_app.py` | (chạy trên máy dev) | 23 test với PostgreSQL thật |
+| `app/tests/test_app.py` | (chạy trên máy dev) | 37 ca test (23 hàm, một số chạy nhiều bộ dữ liệu bằng `parametrize`) với PostgreSQL thật |
 | `config/systemd/app.service` | `/etc/systemd/system/app.service` | Unit chạy gunicorn |
 | (role `app` sinh ra) | `/etc/todo-app/app.env`, `secret.env` — `root:todo 0640` | Mật khẩu DB, SECRET_KEY |
 
@@ -119,17 +119,47 @@ Kiểm tra mức gia cố: `systemd-analyze security app`.
 systemctl status app --no-pager                         # active (running), enabled
 systemctl cat app | grep -E 'Restart|EnvironmentFile|User'
 ls -l /etc/todo-app/                                    # root:todo -rw-r-----
-sudo kill -9 "$(systemctl show -p MainPID --value app)" # mô phỏng sập
+sudo systemctl kill -s KILL app.service                 # mô phỏng sập: SIGKILL cả master + worker
 sleep 4; systemctl status app --no-pager | head -5      # PID mới
 journalctl -u app -n 10 --no-pager                      # "status=9/KILL" → "Scheduled restart job"
 curl -sk -H 'Host: app.linux.thanhdu.click' https://127.0.0.1/health
 ```
+- User `dang` chỉ có sudo giới hạn (`common_sudo_profiles.app`): start/stop/restart `app.service`, `daemon-reload`, `systemctl kill -s KILL app.service`. **Không** có `kill`, nên `sudo kill -9 <PID>` bị từ chối; người có sudo đầy đủ (Dự, Trân) thì dùng được cả hai cách.
+- `systemctl kill` gửi tín hiệu tới mọi process trong cgroup của unit. Kết quả trong journal giống hệt `kill -9` PID chính: `Main process exited, code=killed, status=9/KILL` → `Scheduled restart job`.
+
 Chạy test (máy dev có PostgreSQL): `cd app && DB_PASSWORD=... python3 -m pytest -q`.
 
-## 6. Vấn đáp
+## 6. Phụ thuộc với thành viên khác
+
+| Với ai | Việc |
+|---|---|
+| **Trân** | `config/nginx/app.conf.j2`: Nginx phục vụ `/var/www/app`, chỉ proxy `/api/` và `/health` về `127.0.0.1:5000` kèm `Host`, `X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto`; giới hạn 10 lần/phút cho `/api/login`, `/api/register`. `default.conf.j2` (health check của NLB) và `status.conf.j2` cũng chuyển `/health` về app. |
+| **Duy** | App dùng `app_user`/`appdb` qua `127.0.0.1:5432`, bảng `users` + `todos` của `init.sql`; app không tạo bảng. `APP_SERVICE=app.service` → `restore.sh` dừng app trong lúc khôi phục rồi bật lại. |
+| **Hưng** | `healthcheck.sh` gọi `http://127.0.0.1:5000/health` (cần HTTP 2xx, body có `ok`), kiểm `app.service` và cổng 5000. **Cần sửa:** `config/toolkit/lab-toolkit.conf` đặt `APP_OWNER=todo:todo` → `deploy.sh` `chown -R` code thành của `todo`, ngược với role `app` (code thuộc `root`). Đề xuất `APP_OWNER=root:todo` (file 640, thư mục 750: `todo` đọc được, không ghi được). Lúc chạy vẫn còn `ProtectSystem=strict` chặn ghi, nhưng mất một lớp phòng thủ. |
+| **Dự** | Role `app` cài đặt; quyền sudo của `dang`; thêm `dang` vào `members.yml` để vào được máy. |
+
+## 7. Vấn đáp
 
 1. **Request đi từ trình duyệt tới DB thế nào?** Trình duyệt → NLB → Nginx `:443` (TLS) → `/api/todos` → `proxy_pass 127.0.0.1:5000` → gunicorn → Flask → psycopg2 → PostgreSQL `127.0.0.1:5432` → JSON trả ngược lại.
 2. **Vì sao gunicorn, không `flask run`?** `flask run` là server phát triển, một luồng, không an toàn cho production; gunicorn chạy nhiều worker, worker chết thì tự thay.
 3. **`Restart=on-failure` khác `always`?** `always` bật lại cả khi admin chủ động stop; `on-failure` chỉ khi chết bất thường.
 4. **Bí mật nằm ở đâu, ai đọc được?** `/etc/todo-app/*.env`, `root:todo 0640`; không có trong git; mật khẩu DB lấy từ Ansible Vault.
 5. **Vì sao app không nghe `0.0.0.0`?** Nghe localhost thì chỉ Nginx gọi được → mọi request đều qua TLS, rate-limit, header bảo mật, log của Nginx.
+6. **Kill một worker khác kill master thế nào?** Kill worker → **gunicorn master** tự sinh worker mới, systemd không biết. Kill master hoặc `systemctl kill` (cả cgroup) → **systemd** khởi động lại cả dịch vụ.
+7. **App crash liên tục thì sao?** Mặc định systemd cho tối đa 5 lần khởi động trong 10 giây (`StartLimitBurst`/`StartLimitIntervalSec`), vượt thì unit thành `failed` và thôi thử. `RestartSec=3` → 10 giây chỉ khoảng 3 lần. Khi đó `healthcheck.sh` của Hưng thấy `app.service` lỗi → gửi mail.
+8. **`After=` khác `Wants=`?** `After=` chỉ quy định **thứ tự**. `Wants=` **kéo theo** PostgreSQL khi khởi động app, nhưng PostgreSQL lỗi không chặn app. `Requires=` chặt hơn: PostgreSQL dừng thì app bị dừng theo. Chọn `Wants=` để app vẫn sống và `/health` trả 503 có ý nghĩa.
+9. **Log của app đi đâu, xem thế nào?** stdout/stderr của gunicorn → journald → `journalctl -u app` (`-f` theo dõi, `--since "10 min ago"` lọc giờ). Journald tự xoay vòng theo dung lượng, app không phải quản file log.
+10. **`enable` khác `start`?** `start` chạy ngay. `enable` tạo symlink vào `multi-user.target.wants/` để tự chạy khi khởi động máy. Demo phải thấy cả `active` và `enabled`.
+11. **Vì sao phải `daemon-reload`?** Sửa file unit xong systemd vẫn giữ bản cũ trong bộ nhớ; `daemon-reload` bắt nó đọc lại.
+12. **`ProtectSystem=strict` làm gì?** Toàn bộ hệ thống file chỉ đọc với process app (trừ `/dev`, `/proc`, `/sys` và `/tmp` riêng của `PrivateTmp`) → bị chiếm cũng không ghi được backdoor vào `/etc`, `/usr` hay code của chính nó.
+13. **Vì sao EnvironmentFile là `root:todo 0640` mà không phải `todo:todo 0600`?** Chủ là `root` thì app **không sửa được** cấu hình của chính nó. systemd (root) đọc EnvironmentFile **trước khi** hạ quyền xuống `todo`, nên thực ra app không cần quyền đọc file; nhóm `todo` đọc được chỉ để tiện chạy lệnh tay. Chặt nhất là `root:root 0600`, app vẫn chạy.
+14. **Biến môi trường có an toàn tuyệt đối không?** Không: root và chính process đọc được `/proc/<pid>/environ`. Nhưng hơn hẳn hard-code: không nằm trong git, không nằm trong gói backup web, đổi mật khẩu không sửa code. Mạnh hơn: `LoadCredential=` của systemd hoặc secret manager.
+15. **Vì sao `SECRET_KEY` sinh trên máy, không để trong vault?** Key chỉ ký cookie phiên, không ai cần biết; sinh 1 lần bằng `openssl rand -hex 32`, không rời máy. Đổi key thì mọi người bị đăng xuất → role chỉ tạo khi file chưa có (`creates:`).
+16. **Sao vẫn có f-string trong câu SQL, không sợ SQL injection?** f-string chỉ ghép **tên cột cố định trong code** (`COLUMNS`, `"title = %s"`); mọi **giá trị** người dùng gửi lên đều đi qua `%s` + tham số.
+17. **`_DUMMY_HASH` để làm gì?** User không tồn tại mà trả lời ngay thì nhanh hơn user có thật (không phải tính hash) → đo thời gian là dò được tên. Luôn so với một hash (thật hoặc giả) → thời gian như nhau.
+18. **Chống CSRF bằng `X-Requested-With` ra sao?** Form HTML của trang lạ không đặt được header tuỳ ý; `fetch` gửi header tuỳ ý sang domain khác thì trình duyệt phải hỏi CORS preflight trước, app không trả header CORS nên bị chặn. Cộng `SameSite=Lax`: cookie không đi kèm POST từ trang khác.
+19. **User A xem được todo của user B không?** Không: mọi câu SQL có `AND user_id = %s` lấy từ phiên. Đoán `id` của B → 404 (không phải 403), nên cũng không lộ việc todo đó có tồn tại.
+20. **ProxyFix `x_for=1` nghĩa là gì?** Chỉ tin **một** giá trị cuối trong `X-Forwarded-For` — giá trị Nginx thêm vào. Khách tự chèn `X-Forwarded-For: 1.2.3.4` thì giá trị đó nằm đầu chuỗi và bị bỏ qua.
+21. **Vì sao app không tự tạo bảng?** Đặc quyền tối thiểu: `app_user` chỉ `SELECT/INSERT/UPDATE/DELETE` → app bị chiếm cũng không `DROP TABLE` hay sửa schema. Schema do `init.sql` (chạy bằng `postgres`) của Duy quản lý.
+22. **`/health` kiểm tra gì, ai dùng?** `SELECT 1` vào DB → 200 hoặc 503. Ba nơi dùng: health check của NLB (qua `default_server` của Nginx), trang `status.*`, `healthcheck.sh` của Hưng (VM1 gọi thẳng, VM2 gọi chéo).
+23. **Lúc restore DB thì app ra sao?** `restore.sh` của Duy đọc `APP_SERVICE=app.service`, dừng app để không còn kết nối giữ DB, `dropdb` rồi `pg_restore`, xong bật lại app (trong `trap EXIT`, nên lỗi giữa chừng vẫn bật lại).
