@@ -1,0 +1,141 @@
+\section{Tổng quan hệ thống}
+\label{sec:tongquan}
+
+\subsection{Hướng đồ án và môi trường}
+Nhóm xây dựng \textbf{một hệ thống hợp nhất} gồm đủ ba thành phần của đề: (1) hạ tầng,
+web \& bảo mật; (2) ứng dụng \& CSDL; (3) vận hành \& tự động hóa. Ứng dụng là một app
+quản lý việc cần làm (todo) viết bằng Flask, lưu dữ liệu trong PostgreSQL, đứng sau Nginx.
+
+Thay cho VirtualBox/VMware, hệ thống chạy trên \textbf{AWS EC2} (vùng \cmd{ap-southeast-1},
+Singapore) với \textbf{Ubuntu 22.04 LTS Server} trên mọi máy. Toàn bộ yêu cầu của đề được giữ
+nguyên; ``chế độ mạng'' của máy ảo được thay bằng một VPC có subnet public/private.
+% TODO: ghi rõ ngày giảng viên chấp thuận dùng AWS nếu có.
+Cách dựng hạ tầng chia ba lớp công cụ:
+
+\begin{table}[H]
+  \centering\small
+  \begin{tabularx}{\textwidth}{>{\raggedright}p{2.6cm}>{\raggedright}p{4.6cm}X}
+    \toprule
+    \textbf{Công cụ} & \textbf{Phạm vi} & \textbf{Ví dụ} \\
+    \midrule
+    Terraform & Tài nguyên AWS (có ID, có giá) & VPC, subnet, NACL, Security Group, EC2, EBS, NLB, S3, IAM, Route 53 \\
+    Ansible   & Trạng thái bên trong máy & user, sudo, gói, file cấu hình, service, timer \\
+    Bash toolkit & Vận hành hằng ngày & deploy/rollback, backup, restore, health-check, xoay log \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Ba lớp công cụ}
+\end{table}
+
+\clearpage
+\subsection{Sơ đồ hệ thống}
+Hệ thống gồm \textbf{3 máy EC2} trong một VPC \cmd{10.0.0.0/16}, một Availability Zone:
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{images/aws-architecture.png}
+  \caption{Kiến trúc hệ thống trên AWS}
+  \label{fig:arch}
+\end{figure}
+
+\begin{table}[H]
+  \centering\small
+  \begin{tabularx}{\textwidth}{>{\raggedright}p{3.1cm}>{\raggedright}p{2.3cm}>{\raggedright}p{2.4cm}X}
+    \toprule
+    \textbf{Hostname} & \textbf{Subnet} & \textbf{IP private} & \textbf{Vai trò} \\
+    \midrule
+    \cmd{bastion-01} & public \cmd{10.0.1.0/24} & \cmd{10.0.1.10} & Cửa quản trị duy nhất: VPN WireGuard (\cmd{10.8.0.1}) + SSH ProxyJump \\
+    \cmd{web-app-db-01} (VM1) & private \cmd{10.0.2.0/24} & \cmd{10.0.2.10} & Máy dịch vụ chính: Nginx, Flask (gunicorn), PostgreSQL; EBS \cmd{/data} \\
+    \cmd{backup-01} (VM2) & private & \cmd{10.0.2.20} & Nhận bản sao lưu (rsync), đẩy lên S3, health-check chéo VM1; EBS \cmd{/backup} \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Các máy chủ}
+\end{table}
+
+Thành phần mạng ngoài máy:
+\begin{itemize}[nosep]
+  \item \textbf{NLB} (Network Load Balancer, TCP 80/443) ở public subnet: đưa traffic Internet vào VM1.
+        NLB chuyển tiếp TCP nguyên vẹn nên Nginx tự giữ TLS và thấy \textbf{IP thật} của khách (cần cho log và fail2ban).
+  \item \textbf{NAT Gateway}: cho máy private ra Internet (apt, gửi mail). Bật/tắt bằng biến Terraform \cmd{enable\_nat} để tiết kiệm chi phí.
+  \item \textbf{S3 Gateway Endpoint}: VM2 ghi bản sao lưu lên S3 mà không cần NAT.
+  \item \textbf{Route 53}: \cmd{app.linux.thanhdu.click} và \cmd{status.linux.thanhdu.click} là bản ghi alias trỏ vào NLB.
+\end{itemize}
+
+\subsection{Luồng một request}
+Ví dụ: người dùng ở IP \cmd{203.0.113.25} mở \cmd{https://app.linux.thanhdu.click} và
+trình duyệt gọi \cmd{GET /api/todos}. Cổng nguồn \cmd{51234} chỉ là ví dụ cho cổng ephemeral do hệ điều hành chọn.
+
+\begin{table}[H]
+  \centering\footnotesize
+  \renewcommand{\arraystretch}{1.25}
+  \begin{tabularx}{\textwidth}{>{\centering}p{0.9cm}>{\raggedright}p{4.4cm}>{\raggedright}p{4.2cm}>{\raggedright\arraybackslash}X}
+    \toprule
+    \textbf{Bước} & \textbf{Nguồn $\rightarrow$ Đích} & \textbf{Lớp kiểm soát cho qua} & \textbf{Điều xảy ra} \\
+    \midrule
+    0 \faGlobe & Trình duyệt $\rightarrow$ Route 53
+      & DNS công khai
+      & Alias trả về IP NLB \\
+    1 \faLaptop & \cmd{203.0.113.25:51234} $\rightarrow$ IP public NLB \cmd{:443}
+      & Internet Gateway; NACL public (vào 443); \cmd{sg-nlb} (443 từ \cmd{0.0.0.0/0})
+      & Vào VPC, tới NLB \\
+    2 \faNetworkWired & NLB $\rightarrow$ VM1 \cmd{10.0.2.10:443} \newline (IP nguồn vẫn là \cmd{203.0.113.25})
+      & Route \cmd{local} của VPC; NACL private (vào 443); \cmd{sg-vm1} (443 từ \cmd{sg-nlb}); UFW (443)
+      & Chuyển TCP nguyên vẹn, giữ IP khách \\
+    3 \faLock & Nginx trên VM1 (\cmd{:443})
+      & Cấu hình Nginx (TLS, rate-limit, header bảo mật)
+      & Giải mã TLS; chỉ \cmd{/api/} vào Flask \\
+    4 \faPython & Nginx $\rightarrow$ gunicorn \cmd{127.0.0.1:5000}
+      & Loopback, không đi qua SG, NACL hay UFW
+      & Flask xử lý, nhận \cmd{X-Real-IP} \\
+    5 \faDatabase & Flask $\rightarrow$ PostgreSQL \cmd{127.0.0.1:5432}
+      & \cmd{listen\_addresses = 'localhost'}; \cmd{pg\_hba.conf} (\cmd{scram-sha-256})
+      & Truy vấn \cmd{appdb} \\
+    6 \faUndo & VM1 $\rightarrow$ NLB $\rightarrow$ \cmd{203.0.113.25:51234}
+      & SG có trạng thái tự cho trả lời; NACL mở cổng ra \cmd{1024}--\cmd{65535}
+      & JSON mã hoá TLS, về trình duyệt \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Luồng hop-by-hop của một request HTTPS}
+\end{table}
+
+Nếu khách gõ \cmd{http://} (cổng 80), các bước 0--2 giống hệt nhưng với cổng 80, và Nginx trả ngay
+\cmd{301} sang \cmd{https://} mà không chạm tới Flask.
+
+Flask và PostgreSQL chỉ nghe \cmd{127.0.0.1}: cổng 5000 và 5432 không có trong bất kỳ
+Security Group, NACL hay luật UFW nào. Mọi request vào app đều phải đi qua Nginx, tức qua TLS,
+rate-limit, header bảo mật và log của Nginx.
+
+\begin{table}[H]
+  \centering\small
+  \begin{tabularx}{\textwidth}{>{\raggedright}p{3.2cm}>{\raggedright}p{1.8cm}>{\raggedright}p{3.6cm}>{\raggedright\arraybackslash}X}
+    \toprule
+    \textbf{Dịch vụ} & \textbf{Máy} & \textbf{Lắng nghe} & \textbf{Ai truy cập được} \\
+    \midrule
+    WireGuard & Bastion & \cmd{0.0.0.0:51820/udp} & Thành viên có khoá \\
+    sshd & cả 3 & \cmd{:22} & Bastion: qua VPN; VM1/VM2: chỉ từ Bastion (VM2 thêm VM1 cho rsync) \\
+    Nginx & VM1 & \cmd{:80}, \cmd{:443} & NLB; VM2 (health-check chéo 443) \\
+    Flask (gunicorn) & VM1 & \cmd{127.0.0.1:5000} & Chỉ Nginx cùng máy \\
+    PostgreSQL 14 & VM1 & \cmd{127.0.0.1:5432} & Chỉ app và script backup cùng máy \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Dịch vụ và cổng}
+\end{table}
+
+\subsection{Phân công thành viên}
+Nhóm theo đúng 5 vai gợi ý ở mục 1.2 của đề. Mỗi file cấu hình/script có một chủ sở hữu;
+Ansible chỉ \emph{chép} file của chủ sở hữu lên máy, thay đổi nội dung phải qua pull request do chủ file duyệt.
+
+\begin{table}[H]
+  \centering\small
+  \begin{tabularx}{\textwidth}{>{\raggedright}p{0.4cm}>{\raggedright}p{3.0cm}>{\raggedright}p{3.6cm}>{\raggedright\arraybackslash}X}
+    \toprule
+    \textbf{\#} & \textbf{Thành viên} & \textbf{Vai trò} & \textbf{Sản phẩm chính} \\
+    \midrule
+    1 & Nguyễn Thành Dự & Hạ tầng \& mạng & \cmd{terraform/}, \cmd{ansible/}, sơ đồ, VPN, quản lý người dùng \\
+    2 & Âu Bảo Trân & Reverse proxy \& bảo mật web & \cmd{config/nginx}, \cmd{ufw}, \cmd{ssh}, \cmd{fail2ban}, \cmd{audit}, \cmd{sysctl}; Lynis \\
+    3 & Mai Thúc Hải Đăng & Ứng dụng \& systemd & \cmd{app/}, \cmd{config/systemd/app.service}; ghép báo cáo \\
+    4 & Nguyễn Đức Duy & CSDL \& sao lưu & \cmd{config/postgresql}, \cmd{backup.sh}, \cmd{restore.sh}, \cmd{backup-offsite.sh}, timer \\
+    5 & Lê Quốc Hưng & Tự động hóa \& cảnh báo & \cmd{toolkit.sh}, \cmd{deploy.sh}, \cmd{healthcheck.sh}, \cmd{logrotate.sh}, msmtp \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Bảng phân công}
+\end{table}

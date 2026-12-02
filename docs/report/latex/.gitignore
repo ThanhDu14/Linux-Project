@@ -1,0 +1,11 @@
+# Sản phẩm biên dịch LaTeX (giữ main.pdf để nộp)
+*.aux
+*.log
+*.toc
+*.out
+*.fls
+*.fdb_latexmk
+*.xdv
+*.synctex.gz
+*.lol
+_minted*/

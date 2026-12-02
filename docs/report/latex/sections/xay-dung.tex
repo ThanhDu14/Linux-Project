@@ -1,0 +1,257 @@
+\section{Các bước xây dựng}
+\label{sec:xaydung}
+\subsection{Hạ tầng AWS bằng Terraform}
+Toàn bộ tài nguyên AWS được khai báo bằng Terraform, state lưu chung trên S3.
+
+Mã trong \cmd{terraform/} chia làm ba thư mục, chạy theo thứ tự từ trên xuống:
+
+\begin{table}[H]
+  \centering\small
+  \renewcommand{\arraystretch}{1.25}
+  \begin{tabularx}{\textwidth}{>{\raggedright}p{2.9cm}>{\raggedright}p{5.0cm}>{\raggedright\arraybackslash}X}
+    \toprule
+    \textbf{Thư mục} & \textbf{Tạo ra} & \textbf{Vì sao tách riêng} \\
+    \midrule
+    1.\ \cmd{bootstrap/}
+      & Bucket S3 chứa state
+      & Phải có trước để lưu state cho hai thư mục sau \\
+    \midrule
+    2.\ \cmd{environments/} \newline \cmd{shared/}
+      & Bucket S3 sao lưu, IAM role cho VM2
+      & Huỷ lab không mất bản sao lưu \\
+    \midrule
+    3.\ \cmd{environments/} \newline \cmd{lab/}
+      & VPC, subnet, NAT, NACL, Security Group, 3 EC2, NLB, Route 53
+      & Dễ quản lý và điều chỉnh từng module \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Ba thư mục Terraform}
+\end{table}
+
+Một số điểm khác:
+\begin{itemize}[nosep]
+  \item Mỗi dịch vụ AWS là một module trong \cmd{terraform/modules/}.
+  \item \cmd{lab/inventory.tf} tự sinh \cmd{ansible/inventory/hosts.ini}, không phải gõ IP tay.
+  \item Tên bucket state truyền lúc \cmd{terraform init}, không ghi cứng account ID.
+  \item \cmd{enable\_nat}, \cmd{enable\_nlb} tắt NAT và NLB khi không demo để tiết kiệm.
+\end{itemize}
+
+\clearpage
+\subsection{Cấu hình máy bằng Ansible}
+Ansible cấu hình cả 3 máy qua 13 role:
+
+\begin{table}[H]
+  \centering\small
+  \renewcommand{\arraystretch}{1.2}
+  \begin{tabularx}{\textwidth}{>{\raggedright}p{2.8cm}>{\raggedright}p{1.8cm}>{\raggedright\arraybackslash}X}
+    \toprule
+    \textbf{Role} & \textbf{Chạy trên} & \textbf{Làm gì} \\
+    \midrule
+    \cmd{common} & Cả 3 & Đặt hostname, múi giờ, cài gói cơ bản; tạo user, SSH key, sudo cho thành viên \\
+    \midrule
+    \cmd{os\_hardening} & Cả 3 & Gia cố kernel bằng sysctl \\
+    \midrule
+    \cmd{ssh\_hardening} & Cả 3 & Cấu hình sshd an toàn, \cmd{AllowUsers} theo danh sách thành viên \\
+    \midrule
+    \cmd{auditd} & Cả 3 & Cài auditd và nạp rule giám sát \\
+    \midrule
+    \cmd{firewall} & Cả 3 & Bật UFW theo bảng luật \cmd{config/ufw/rules.yml} \\
+    \midrule
+    \cmd{storage} & VM1, VM2 & Định dạng ổ EBS, mount \cmd{/data} hoặc \cmd{/backup} qua fstab \\
+    \midrule
+    \cmd{postgresql} & VM1 & Cài PostgreSQL, đặt dữ liệu trên \cmd{/data}, chỉ nghe localhost \\
+    \midrule
+    \cmd{app} & VM1 & Cài Flask + gunicorn, chạy bằng service \cmd{app.service} \\
+    \midrule
+    \cmd{backup} & VM1, VM2 & Cài script và timer sao lưu, rsync sang VM2, đẩy lên S3 \\
+    \midrule
+    \cmd{wireguard} & Bastion & Dựng VPN WireGuard cho nhóm \\
+    \midrule
+    \cmd{nginx} & VM1 & Cài Nginx, TLS, 2 virtual host, reverse proxy về Flask \\
+    \midrule
+    \cmd{toolkit} & VM1, VM2 & Cài bộ script vận hành, timer health-check, gửi mail cảnh báo \\
+    \midrule
+    \cmd{fail2ban} & Cả 3 & Chặn IP dò SSH (cả 3) và Nginx (VM1) \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Các role Ansible}
+\end{table}
+
+\cmd{ansible/site.yml} chạy các role theo thứ tự sau, màu thể hiện máy mà bước đó chạy trên:
+
+\definecolor{hAll}{HTML}{DCE8F7}\definecolor{hAllB}{HTML}{3B6FB6}
+\definecolor{hVM1}{HTML}{DFF1E3}\definecolor{hVM1B}{HTML}{2E8B57}
+\definecolor{hPriv}{HTML}{FCEBD7}\definecolor{hPrivB}{HTML}{D2802B}
+\definecolor{hBas}{HTML}{EDE3F6}\definecolor{hBasB}{HTML}{7D4CB0}
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  node distance=0.5cm,
+  step/.style={draw=#1B, fill=#1, rounded corners=3pt, line width=0.8pt,
+               minimum width=2.3cm, minimum height=1.5cm, align=center,
+               font=\footnotesize},
+  num/.style={circle, fill=black!75, text=white, font=\scriptsize\bfseries,
+              inner sep=1.2pt, minimum size=0.42cm},
+  flow/.style={-{Stealth[length=2.2mm]}, line width=0.8pt, draw=black!60},
+]
+  % Hàng 1
+  \node[step=hAll]  (s1) {\cmd{common}};
+  \node[step=hAll, right=of s1] (s2) {\cmd{os\_hardening}\\\cmd{ssh\_hardening}\\\cmd{auditd}\\\cmd{firewall}};
+  \node[step=hPriv, right=of s2] (s3) {\cmd{storage}};
+  \node[step=hVM1, right=of s3] (s4) {\cmd{postgresql}};
+  \node[step=hVM1, right=of s4] (s5) {\cmd{app}};
+  % Hàng 2
+  \node[step=hPriv, below=1.0cm of s1] (s6) {\cmd{backup}};
+  \node[step=hBas, right=of s6] (s7) {\cmd{wireguard}};
+  \node[step=hVM1, right=of s7] (s8) {\cmd{nginx}};
+  \node[step=hPriv, right=of s8] (s9) {\cmd{toolkit}};
+  \node[step=hAll, right=of s9] (s10) {\cmd{fail2ban}};
+  % Số thứ tự
+  \foreach \i in {1,...,10} { \node[num] at (s\i.north west) {\i}; }
+  % Mũi tên
+  \foreach \a/\b in {s1/s2,s2/s3,s3/s4,s4/s5,s6/s7,s7/s8,s8/s9,s9/s10}
+    { \draw[flow] (\a) -- (\b); }
+  \draw[flow, rounded corners=6pt] (s5.south) -- ++(0,-0.5) -| (s6.north);
+  % Chú thích
+  \node[below=0.45cm of s8, font=\footnotesize] (lg) {%
+    \tikz\node[fill=hAll,draw=hAllB,minimum size=8pt,inner sep=0]{}; Cả 3 máy\quad
+    \tikz\node[fill=hPriv,draw=hPrivB,minimum size=8pt,inner sep=0]{}; VM1 + VM2\quad
+    \tikz\node[fill=hVM1,draw=hVM1B,minimum size=8pt,inner sep=0]{}; Chỉ VM1\quad
+    \tikz\node[fill=hBas,draw=hBasB,minimum size=8pt,inner sep=0]{}; Chỉ Bastion};
+\end{tikzpicture}
+\caption{Thứ tự chạy role trong \cmd{site.yml}}
+\end{figure}
+
+\begin{table}[H]
+  \centering\small
+  \renewcommand{\arraystretch}{1.25}
+  \begin{tabularx}{\textwidth}{>{\raggedright}p{5.2cm}>{\raggedright\arraybackslash}X}
+    \toprule
+    \textbf{Thứ tự} & \textbf{Lý do} \\
+    \midrule
+    \cmd{common} trước \cmd{ssh\_hardening} & Phải tạo user trước, nếu không \cmd{AllowUsers} khoá luôn mình ở ngoài \\
+    \midrule
+    \cmd{storage} trước \cmd{postgresql} & Dữ liệu DB nằm trên ổ EBS \cmd{/data} \\
+    \midrule
+    \cmd{fail2ban} cuối cùng & Cần log Nginx có sẵn thì fail2ban mới khởi động được \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Các ràng buộc thứ tự role}
+\end{table}
+
+
+\subsubsection{Hostname và tài khoản quản trị}
+Role \cmd{common} đặt hostname (\cmd{bastion-01},
+\cmd{web-app-db-01}, \cmd{backup-01}) và tạo user cho từng thành viên từ \cmd{members.yml}.
+Không ai đăng nhập root. Quyền cấp theo từng máy:
+\begin{itemize}[nosep]
+  \item \cmd{full}: sudo đầy đủ, phải nhập mật khẩu.
+  \item \cmd{login}: chỉ đăng nhập.
+  \item \textbf{Profile sudo giới hạn}: chỉ chạy được đúng vài lệnh cần cho việc của mình.
+\end{itemize}
+Không cấp sudo cho các lệnh mở được shell root như \cmd{vim}, \cmd{less}, \cmd{tar}, \cmd{find}, \cmd{rsync}.
+
+\subsubsection{Ổ dữ liệu riêng qua \cmd{/etc/fstab}}
+Role \cmd{storage} định dạng ổ EBS thành ext4 và ghi
+fstab theo \textbf{UUID} (tên \cmd{/dev/nvme1n1} có thể đổi sau reboot). Tuỳ chọn \cmd{nofail} giúp máy vẫn
+khởi động được nếu ổ hỏng. VM1 mount \cmd{/data}, VM2 mount \cmd{/backup}.
+
+\shot{fstab-findmnt.png}{0.85}{\cmd{grep /data /etc/fstab} và \cmd{findmnt /data} trên VM1 sau reboot}{fig:fstab}
+
+\subsubsection{Truy cập quản trị}
+Thành viên kết nối VPN WireGuard tới Bastion, rồi SSH ProxyJump sang VM1/VM2.
+VPN chỉ tới được Bastion (tắt IP forwarding), nên mọi phiên vào VM1/VM2 đều để lại log trên Bastion.
+
+\needspace{12\baselineskip}
+\subsection{Nginx: reverse proxy, 2 virtual host, TLS}
+Nginx trên VM1 là cổng vào duy nhất của ứng dụng: kết thúc TLS, phục vụ giao diện tĩnh và chuyển tiếp
+API về Flask.
+
+\begin{table}[H]
+  \centering\small
+  \renewcommand{\arraystretch}{1.25}
+  \begin{tabularx}{\textwidth}{>{\raggedright}p{5.2cm}>{\raggedright\arraybackslash}X}
+    \toprule
+    \textbf{Virtual host} & \textbf{Chức năng} \\
+    \midrule
+    \cmd{app.linux.thanhdu.click} & Giao diện web và API của ứng dụng \\
+    \midrule
+    \cmd{status.linux.thanhdu.click} & Trang trạng thái hệ thống \\
+    \midrule
+    \cmd{default\_server} & Từ chối request sai tên miền; phục vụ health check cho NLB \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Các virtual host của Nginx}
+\end{table}
+
+\begin{itemize}[nosep]
+  \item Chỉ \cmd{/api/} và \cmd{/health} được chuyển tiếp tới Flask; IP thật của khách được giữ qua header.
+  \item Đăng nhập và đăng ký bị giới hạn tần suất theo IP để chống dò mật khẩu.
+  \item Mọi truy cập HTTP được chuyển hướng sang HTTPS.
+  \item Cấu hình gia cố chung: ẩn phiên bản Nginx, chỉ cho phép TLS 1.2/1.3, thêm header bảo mật.
+\end{itemize}
+
+\subsubsection{Chứng chỉ TLS}
+Role \cmd{nginx} tự chọn cách cấp chứng chỉ theo tên miền:
+\begin{itemize}[nosep]
+  \item \textbf{Tên miền nội bộ} (\cmd{*.lab.local}): chứng chỉ tự ký, vì Let's Encrypt không xác thực được
+        tên miền không công khai.
+  \item \textbf{Tên miền thật} (\cmd{*.linux.thanhdu.click}): Let's Encrypt, xác thực DNS-01 qua Route 53
+        nên không phải mở thêm cổng. HSTS chỉ bật ở trường hợp này.
+\end{itemize}
+
+\shot{vhost-curl.png}{0.9}{Hai virtual host trả lời; HTTP được chuyển hướng 301 sang HTTPS}{fig:vhost}
+
+\subsection{Ứng dụng Flask chạy bằng systemd}
+Ứng dụng quản lý công việc viết bằng Flask, chạy bằng gunicorn dưới dạng service \cmd{app.service}.
+
+\begin{itemize}[nosep]
+  \item \textbf{Cô lập}: chạy bằng user hệ thống riêng, chỉ lắng nghe \cmd{127.0.0.1:5000};
+        unit bật sandbox của systemd.
+  \item \textbf{Tự phục hồi}: tự khởi động lại khi tiến trình gặp lỗi; log ghi vào journald.
+  \item \textbf{Bí mật ngoài mã nguồn}: thông tin kết nối CSDL và khoá phiên nằm trong \cmd{/etc/todo-app/},
+        chỉ root và ứng dụng đọc được.
+  \item \textbf{Bảo mật ứng dụng}: truy vấn tham số hoá, mật khẩu lưu dạng hash, cookie phiên an toàn, chống CSRF.
+  \item \textbf{Health check}: \cmd{/health} kiểm tra kết nối CSDL, trả 200 hoặc 503.
+\end{itemize}
+
+\shot{app-envfile-perms.png}{0.9}{\cmd{systemctl status app} và quyền thư mục \cmd{/etc/todo-app/}}{fig:appstatus}
+\shot{app-kill-restart.png}{0.9}{Tiến trình bị \cmd{kill -9} và được systemd khởi động lại}{fig:appkill}
+
+\needspace{10\baselineskip}
+\subsection{PostgreSQL: chỉ nghe localhost, đặc quyền tối thiểu}
+PostgreSQL 14 lưu dữ liệu trên ổ EBS \cmd{/data}, được bảo vệ ở ba lớp:
+
+\begin{table}[H]
+  \centering\small
+  \renewcommand{\arraystretch}{1.25}
+  \begin{tabularx}{\textwidth}{>{\raggedright}p{2.6cm}>{\raggedright\arraybackslash}X}
+    \toprule
+    \textbf{Lớp} & \textbf{Biện pháp} \\
+    \midrule
+    Mạng & Chỉ lắng nghe localhost, không mở ra ngoài \\
+    \midrule
+    Xác thực & Tài khoản ứng dụng chỉ kết nối từ localhost bằng \cmd{scram-sha-256}; mọi kết nối khác bị từ chối \\
+    \midrule
+    Phân quyền & Tài khoản ứng dụng không có quyền quản trị, chỉ đọc/ghi dữ liệu trong \cmd{appdb} \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Các lớp bảo vệ PostgreSQL}
+\end{table}
+
+\shot{pg-ss-localhost.png}{0.9}{PostgreSQL chỉ lắng nghe trên \cmd{127.0.0.1}}{fig:pgss}
+\shot{pg-least-privilege.png}{0.9}{Tài khoản ứng dụng bị từ chối khi tạo bảng}{fig:pgpriv}
+
+\subsection{Tái tạo hệ thống}
+\begin{minted}{bash}
+# 1. Hạ tầng (cần AWS CLI đã đăng nhập)
+cd terraform/bootstrap && terraform init && terraform apply
+cd ../environments/shared && terraform init -backend-config="bucket=$STATE_BUCKET" \
+    -backend-config="region=ap-southeast-1" && terraform apply
+cd ../lab && terraform init -backend-config=... && terraform apply   # sinh ansible/inventory/hosts.ini
+# 2. Cấu hình 3 máy (chạy lại lần 2 phải changed=0)
+cd ../../../ansible
+ansible-playbook site.yml --vault-password-file ~/.ansible/linux-project.vault_pass
+# 3. Kiểm tra
+ssh lp-web1 'systemctl is-active nginx postgresql app; findmnt /data'
+\end{minted}

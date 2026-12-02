@@ -1,0 +1,43 @@
+\section{Kết luận}
+\label{sec:ketluan}
+
+\subsection{Đối chiếu bảng kiểm yêu cầu}
+\begin{longtable}{>{\raggedright}p{7.6cm}>{\raggedright\arraybackslash}p{6.4cm}}
+  \toprule
+  \textbf{Yêu cầu (mục 11 của đề)} & \textbf{Hiện thực / bằng chứng} \\
+  \midrule
+  \endhead
+  Ubuntu 22.04, hostname có nghĩa & 3 máy Ubuntu 22.04; role \cmd{common} \\
+  Tài khoản non-root có sudo & \cmd{members.yml}, sudo theo profile; \cmd{PermitRootLogin no} \\
+  Vùng dữ liệu riêng qua \cmd{/etc/fstab} & EBS \cmd{/data}, \cmd{/backup} theo UUID, \cmd{nofail} (Hình~\ref{fig:fstab}) \\
+  Kiến trúc $\geq$ 2 VM, có sơ đồ & 3 máy, Hình~\ref{fig:arch} \\
+  Tường lửa mặc định chặn vào & UFW + SG + NACL, Mục~\ref{sec:baomat} \\
+  Gia cố SSH: tắt root, khoá, AllowUsers & \cmd{config/ssh/}, Hình~\ref{fig:sshd} \\
+  fail2ban bảo vệ SSH & \cmd{config/fail2ban/}, Hình~\ref{fig:f2b} \\
+  auditd theo dõi \cmd{/etc/passwd}, \cmd{/etc/shadow} & \cmd{config/audit/}, Hình~\ref{fig:audit} \\
+  Lynis: điểm + 3 mục khắc phục & 65 $\rightarrow$ 76 trên VM1, 6 nhóm mục đã khắc phục \\
+  Sao lưu tự động, nén, timestamp, retention & \cmd{backup.sh}, \cmd{backup-offsite.sh} \\
+  Lịch sao lưu bằng systemd timer & 02:00 (VM1), 02:30 (VM2), File~\ref{lst:timer} \\
+  Khôi phục chạy được, chứng minh toàn vẹn & \cmd{restore.sh} + manifest, Hình~\ref{fig:restore} \\
+  Health-check có phản ứng & \cmd{healthcheck.sh} + timer 5 phút, kiểm tra chéo từ VM2 \\
+  \cmd{set -euo pipefail}, \cmd{trap ERR/EXIT} & Mọi script, thư viện \cmd{common.sh} \\
+  shellcheck sạch & \cmd{exit=0}, Hình~\ref{fig:shellcheck} \\
+  Cảnh báo qua msmtp & Hình~\ref{fig:hc} \\
+  Reverse proxy, chuyển tiếp header & \cmd{config/nginx/app.conf.j2} \\
+  $\geq$ 2 virtual host & \cmd{app.*}, \cmd{status.*}, Hình~\ref{fig:vhost} \\
+  HTTPS, 80 $\rightarrow$ 443 & Tự ký / Let's Encrypt DNS-01, \cmd{return 301} \\
+  App thật, endpoint đọc + ghi, CSDL riêng, user quyền tối thiểu & Flask todo, \cmd{appdb}, \cmd{app\_user} \\
+  CSDL chỉ nghe localhost & Hình~\ref{fig:pgss} \\
+  systemd: \cmd{Restart=on-failure}, EnvironmentFile, journald & \cmd{config/systemd/app.service}, Hình~\ref{fig:appkill} \\
+  \bottomrule
+\end{longtable}
+
+\subsection{Giới hạn và hướng mở rộng}
+\begin{itemize}[nosep]
+  \item \textbf{Không có tính sẵn sàng cao}: một AZ, VM1 là điểm lỗi đơn. Đây là đánh đổi có chủ đích để đúng đề và giữ chi phí thấp.
+        Mở rộng: thêm AZ thứ hai, tách PostgreSQL sang máy riêng có replication.
+  \item Gửi mail và \cmd{apt} cần bật NAT Gateway; khi tắt NAT để tiết kiệm, cảnh báo chỉ được ghi log.
+  \item \cmd{logrotate.sh -f} chạy bằng root qua sudo nhưng chưa giới hạn đường dẫn trong \cmd{/var/log/};
+        \cmd{deploy.sh -t app} đổi chủ code thành \cmd{todo} trong khi role \cmd{app} cố ý để code thuộc root. Hai điểm này đã ghi nhận để sửa.
+  \item Log tập trung ra máy khác (Lynis LOGG-2154) và giám sát bằng công cụ chuyên dụng là hướng tiếp theo.
+\end{itemize}

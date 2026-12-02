@@ -1,0 +1,137 @@
+\section{Bảo mật}
+\label{sec:baomat}
+
+\subsection{Tường lửa ba lớp và lý do mở từng cổng}
+Một gói tin từ Internet tới VM1 phải qua ba lớp: \textbf{NACL} (ranh giới subnet, stateless),
+\textbf{Security Group} (từng máy, stateful, cho phép theo SG nguồn) và \textbf{UFW} trong hệ điều hành
+(yêu cầu của đề, lớp cuối nếu AWS cấu hình sai). Luật UFW nằm trong
+\cmd{config/ufw/rules.yml}, áp bằng role \cmd{firewall}.
+
+Mọi máy: \textbf{deny incoming, allow outgoing, deny routed}, log \cmd{low}. Chỉ mở:
+
+\begin{table}[H]
+  \centering\small
+  \begin{tabularx}{\textwidth}{>{\raggedright}p{1.6cm}>{\raggedright}p{1.6cm}>{\raggedright}p{2.9cm}>{\raggedright}p{4.2cm}X}
+    \toprule
+    \textbf{Máy} & \textbf{Cổng} & \textbf{Từ} & \textbf{Lý do mở} & \textbf{Kẻ tấn công lợi dụng gì / đã chặn ra sao} \\
+    \midrule
+    Bastion & 51820/udp & mọi nơi & VPN WireGuard của nhóm & Không có khoá thì không nhận được phản hồi nào \\
+    Bastion & 22/tcp & \cmd{10.8.0.0/24}, \cmd{admin\_cidrs} & SSH qua VPN; Ansible và dự phòng & Dò mật khẩu: đã tắt mật khẩu + fail2ban \\
+    VM1 & 22/tcp & \cmd{10.0.1.10} & Quản trị chỉ qua Bastion & Không với tới từ Internet \\
+    VM1 & 80, 443/tcp & mọi nơi & Web qua NLB (NLB giữ IP khách nên không giới hạn nguồn được); 443 cho health-check từ VM2 & Tấn công web: rate-limit, header bảo mật, \cmd{return 444}, fail2ban \cmd{nginx-botsearch}. Lớp chặn nguồn thật là \cmd{sg-vm1} (chỉ nhận từ \cmd{sg-nlb}) \\
+    VM2 & 22/tcp & \cmd{10.0.1.10}, \cmd{10.0.2.10} & Bastion + rsync backup từ VM1 & Key của VM1 bị khoá \cmd{rrsync -wo} (Mục~\ref{sec:saoluu}) \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Luật UFW}
+\end{table}
+
+Cổng 5000 (Flask) và 5432 (PostgreSQL) \textbf{không mở ở lớp nào}. Role \cmd{firewall} tự dừng nếu IP của chính
+phiên Ansible không nằm trong luật SSH (chống tự khoá), và \cmd{ufw --force reset} trước khi áp lại để không còn luật thừa.
+
+\shot{ufw-status.png}{0.85}{\cmd{sudo ufw status verbose} trên VM1}{fig:ufw}
+
+\subsection{Gia cố SSH}
+\cmd{config/ssh/sshd-hardening.conf} (cả ba máy) và \cmd{sshd-private.conf} (VM1/VM2) đặt trong
+\cmd{/etc/ssh/sshd\_config.d/}:
+
+\begin{table}[H]
+  \centering\small
+  \begin{tabularx}{\textwidth}{>{\raggedright}p{5.6cm}X}
+    \toprule
+    \textbf{Thiết lập} & \textbf{Ngăn chặn điều gì} \\
+    \midrule
+    \cmd{PermitRootLogin no} & Không vào thẳng root; mọi việc qua user riêng + sudo nên biết ai làm gì \\
+    \cmd{PasswordAuthentication no}, \cmd{KbdInteractiveAuthentication no} & Chỉ dùng khoá, dò mật khẩu vô ích \\
+    \cmd{AllowUsers} (Ansible sinh theo từng máy từ \cmd{members.yml}) & Chỉ thành viên có quyền trên máy đó mới vào được \\
+    \cmd{MaxAuthTries 3} & Giới hạn số lần thử trên một kết nối \\
+    \cmd{LogLevel VERBOSE} & Log ghi fingerprint khoá đã đăng nhập, biết chính xác người nào vào \\
+    \cmd{X11Forwarding no}, \cmd{AllowAgentForwarding no} & Đóng các kênh phụ có thể bị lợi dụng \\
+    \cmd{ClientAliveInterval 300}, \cmd{ClientAliveCountMax 2} & Phiên treo bị ngắt sau khoảng 10 phút \\
+    \cmd{AllowTcpForwarding no} (chỉ VM1/VM2) & Không dùng VM1/VM2 làm trạm trung chuyển; Bastion giữ bật vì ProxyJump cần \\
+    \cmd{Banner /etc/issue.net} & Cảnh báo pháp lý trước khi đăng nhập \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Thiết lập SSH}
+\end{table}
+
+\subsubsection{Đánh đổi}
+Nhóm \textbf{giữ cổng 22} và chọn \cmd{AllowUsers} (đề yêu cầu ít nhất một trong hai).
+Khi đã tắt mật khẩu, đổi cổng chỉ giảm log rác chứ không tăng bảo mật thật, trong khi làm mọi cấu hình
+ProxyJump/SG/NACL phức tạp hơn. Đăng nhập bằng mật khẩu \textbf{không} bật cho demo; mật khẩu chỉ dùng
+để xác nhận \cmd{sudo} của người có quyền \cmd{full}.
+
+\shot{sshd-T.png}{0.85}{\cmd{sudo sshd -T | grep -E 'permitrootlogin|passwordauthentication|allowusers'}}{fig:sshd}
+
+\subsection{fail2ban}
+\begin{minted}{ini}
+[sshd]                                   # config/fail2ban/role2-sshd.local
+enabled = true
+backend = systemd                        # đọc journald thay vì auth.log
+journalmatch = _SYSTEMD_UNIT=ssh.service + _COMM=sshd   # Ubuntu đặt tên unit là ssh.service
+maxretry = 5
+findtime = 10m
+bantime = 10m
+\end{minted}
+Mặc định fail2ban tìm log của \cmd{sshd.service}, trên Ubuntu không có unit này nên jail không thấy dòng nào;
+\cmd{journalmatch} sửa lỗi đó. Tầng web có jail \cmd{nginx-botsearch} (\cmd{role2-nginx.local}: bot dò
+\cmd{/wp-admin}, \cmd{/phpmyadmin}\dots, 3 lần thì ban 1 giờ). Trên VM1/VM2, \cmd{ignoreip} có thêm IP Bastion:
+nếu không, một người gõ sai khoá trên Bastion sẽ làm \emph{cả nhóm} bị chặn khỏi VM1.
+
+\shot{fail2ban-ban.png}{0.85}{\cmd{fail2ban-client status sshd} sau khi mô phỏng dò mật khẩu: IP bị ban}{fig:f2b}
+
+\subsection{auditd}
+\begin{minted}{text}
+-w /etc/passwd -p rwa -k role2_passwd     # config/audit/role2-identity.rules
+-w /etc/shadow -p rwa -k role2_shadow
+\end{minted}
+\cmd{-p rwa} ghi lại mọi lần đọc, ghi và đổi thuộc tính. Dấu vết đọc bằng \cmd{ausearch -k role2\_shadow -i};
+trường \cmd{auid} cho biết user đăng nhập gốc kể cả khi đã \cmd{sudo}. auditd ghi ở tầng syscall của kernel nên
+ứng dụng không tắt hay sửa được.
+
+\shot{auditd-shadow.png}{0.9}{Lần đọc \cmd{/etc/shadow} bị auditd ghi lại: thời gian, \cmd{exe}, \cmd{auid}}{fig:audit}
+
+\subsection{Gia cố kernel}
+\cmd{config/sysctl/99-role2-hardening.conf}: \cmd{kptr\_restrict=2}, \cmd{dmesg\_restrict=1} (user thường không
+đọc được địa chỉ và nhật ký kernel), tắt ICMP redirect, \cmd{log\_martians=1}, \cmd{protected\_fifos/regular=2}.
+\cmd{config/modprobe/role2-blacklist.conf} chặn nạp \cmd{dccp sctp rds tipc usb-storage}.
+
+\subsection{Lynis}
+Lynis 3.0.7 (\cmd{lynis audit system --quick}, chạy qua \cmd{ansible/lynis.yml}). Mốc ``trước'' (21/11/2026 13:45)
+được chụp sau đợt gia cố đầu (SSH, fail2ban, auditd, TLS), mốc ``sau'' (14:20) sau các khắc phục dưới đây.
+
+\begin{table}[H]
+  \centering\small
+  \begin{tabular}{lcccc}
+    \toprule
+    \textbf{Máy} & \textbf{Hardening index trước} & \textbf{Sau} & \textbf{Cảnh báo} & \textbf{Gợi ý} \\
+    \midrule
+    \cmd{bastion-01}    & 61 & \textbf{70} (+9)  & 2 $\rightarrow$ 1 & 47 $\rightarrow$ 36 \\
+    \cmd{web-app-db-01} & 65 & \textbf{76} (+11) & 2 $\rightarrow$ 1 & 48 $\rightarrow$ 35 \\
+    \cmd{backup-01}     & 61 & \textbf{71} (+10) & 2 $\rightarrow$ 1 & 47 $\rightarrow$ 35 \\
+    \bottomrule
+  \end{tabular}
+  \caption{Điểm Lynis trước và sau khắc phục}
+\end{table}
+
+\begin{table}[H]
+  \centering\small
+  \begin{tabularx}{\textwidth}{>{\raggedright}p{2.6cm}>{\raggedright}p{3.4cm}X}
+    \toprule
+    \textbf{Mã Lynis} & \textbf{Vấn đề} & \textbf{Khắc phục (file)} \\
+    \midrule
+    FIRE-4512 (cảnh báo) & Có iptables nhưng không có luật & UFW deny incoming, chỉ mở đúng cổng (\cmd{config/ufw/rules.yml}) \\
+    SSH-7408 & Cấu hình SSH còn lỏng & \cmd{MaxAuthTries 3}, \cmd{LogLevel VERBOSE}, tắt X11/agent forwarding, \cmd{Compression no}, \cmd{ClientAlive*} (\cmd{config/ssh/}) \\
+    BANN-7126/7130 & Không có banner pháp lý & \cmd{/etc/issue}, \cmd{/etc/issue.net} + \cmd{Banner} \\
+    NETW-3200, USB-1000 & Nạp được giao thức ít dùng, USB storage & Blacklist trong \cmd{config/modprobe/role2-blacklist.conf} \\
+    KRNL-6000 (một phần) & Tham số kernel khác khuyến nghị & \cmd{config/sysctl/99-role2-hardening.conf} \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Các mục Lynis đã khắc phục}
+\end{table}
+
+Chưa khắc phục có lý do: PKGS-7392/KRNL-5830 (cập nhật gói + reboot trong khung bảo trì), BOOT-5122 (mật khẩu GRUB
+vô nghĩa khi EC2 không có console vật lý), FILE-6310 (tách phân vùng cần dựng lại máy; dữ liệu quan trọng đã ở EBS
+riêng), AUTH-92xx (chính sách mật khẩu: SSH chỉ dùng khoá), LOGG-2154 (log tập trung --- hướng mở rộng).
+Báo cáo gốc \cmd{lynis/\{truoc,sau\}/<máy>.\{dat,log\}} đính kèm trong file nộp (không đưa lên repo vì chứa thông tin hệ thống).
+
+\shot{lynis-sau.png}{0.85}{Lynis trên \cmd{web-app-db-01} sau khi cập nhật gói (01/12/2026): Hardening index 75}{fig:lynis}
