@@ -90,7 +90,7 @@ curl -s -b $J $U/api/todos                                                      
 systemctl status app --no-pager | head -12               # active (running), enabled
 systemctl cat app | grep -E 'Restart|EnvironmentFile|User'
 ls -l /etc/todo-app/                                     # root:todo 0640 — bí mật ngoài mã nguồn
-sudo kill -9 "$(systemctl show -p MainPID --value app)"  # mô phỏng sập
+sudo systemctl kill -s KILL app.service                  # mô phỏng sập (user dang không có sudo `kill`, chỉ có lệnh này)
 sleep 4; systemctl status app --no-pager | head -5       # đã chạy lại, PID mới
 journalctl -u app -n 8 --no-pager                        # "Main process exited, code=killed, status=9/KILL" → "Scheduled restart"
 ```
